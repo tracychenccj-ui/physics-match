@@ -1,0 +1,226 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>物理词汇匹配练习</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-database-compat.js"></script>
+<style>
+:root{--main:#4CAF50;--wrong:#e74c3c}
+*{box-sizing:border-box;margin:0;padding:0;font-family:"Microsoft YaHei",Arial,Helvetica,sans-serif}
+body{background:linear-gradient(135deg,#667eea 0%,#764ba2 100%);min-height:100vh;display:flex;justify-content:center;align-items:center;padding:20px}
+.card{background:#fff;border-radius:16px;width:100%;max-width:900px;box-shadow:0 20px 40px rgba(0,0,0,.2);padding:25px}
+h1{text-align:center;margin-bottom:10px;color:#333}
+.top{display:flex;gap:10px;flex-wrap:wrap;align-items:center;justify-content:space-between;margin-bottom:15px}
+input{padding:8px 12px;border:2px solid #ddd;border-radius:6px;font-size:1em}
+button{padding:8px 16px;border:none;border-radius:6px;background:var(--main);color:#fff;cursor:pointer;transition:.3s}
+button:disabled{background:#aaa}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:20px}
+.col{padding:15px;border-radius:10px;min-height:350px}
+.en-col{background:linear-gradient(135deg,#ff9a9e 0%,#fecfef 100%)}
+.cn-col{background:linear-gradient(135deg,#a8edea 0%,#fed6e3 100%)}
+.word{padding:10px;margin:6px 0;border-radius:8px;background:#fff;box-shadow:0 2px 6px rgba(0,0,0,.1);cursor:pointer;transition:.3s;user-select:none}
+.word:hover{transform:translateY(-2px);box-shadow:0 4px 12px rgba(0,0,0,.15)}
+.word.done{background:#d4edda;color:#155724;cursor:default}
+.word.wrong{background:var(--wrong);color:#fff;animation:shake .4s}
+.word.dragging{opacity:.5;transform:rotate(4deg)}
+@keyframes shake{25%{transform:translateX(-6px)}75%{transform:translateX(6px)}}
+.bar{display:flex;gap:15px;flex-wrap:wrap;align-items:center}
+#timer{font-weight:700;font-size:1.1em}
+#progress{width:120px;height:8px;background:#e0e0e0;border-radius:4px;overflow:hidden}
+#progress span{display:block;height:100%;background:var(--main);width:0%;transition:.3s}
+@media(max-width:600px){.grid{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<div class="card">
+  <h1>物理词汇匹配练习</h1>
+  <div class="top">
+    <div>
+      姓名：<input id="nameInp" placeholder="你的名字" value="同学">
+      <button id="startBtn">开始练习</button>
+    </div>
+    <div class="bar">
+      <span>得分：<span id="score">0</span>/<span id="total">0</span></span>
+      <span>用时：<span id="timer">0</span>s</span>
+      <div id="progress"><span></span></div>
+    </div>
+  </div>
+
+  <div id="game" style="display:none">
+    <div class="grid">
+      <div class="col en-col"><h3>英文</h3><div id="enList"></div></div>
+      <div class="col cn-col"><h3>中文（拖拽到对应英文）</h3><div id="cnList"></div></div>
+    </div>
+  </div>
+</div>
+
+<script>
+/* ======== 1. Firebase 配置（改成你自己的） ======== */
+const firebaseConfig = {
+  apiKey: "const firebaseConfig = {
+  apiKey: "AIzaSyD5-MyoiNuUBvTvlwxOKHRHkoI-px6RvJ0",
+  authDomain: "physics-match.firebaseapp.com",
+  databaseURL: "https://physics-match-default-rtdb.asia-southeast1.firebasedatabase.app",
+  projectId: "physics-match",
+  storageBucket: "physics-match.firebasestorage.app",
+  messagingSenderId: "933227661495",
+  appId: "1:933227661495:web:49ed9e3c31e8f25393a532"
+};",
+  authDomain: "YOUR_PROJECT.firebaseapp.com",
+  databaseURL: "https://YOUR_PROJECT-default-rtdb.firebaseio.com",
+  projectId: "YOUR_PROJECT",
+  storageBucket: "YOUR_PROJECT.appspot.com",
+  messagingSenderId: "123",
+  appId: "1:123:web:abc"
+};
+firebase.initializeApp(firebaseConfig);
+const db = firebase.database;
+
+/* ======== 2. 全局变量 ======== */
+let roomName = new URLSearchParams(location.search).get("room") || "class1";
+let paperIndex = Math.floor(Math.random() * 100); // 随机选一份卷子（0-99）
+let words = [];          // 当前10题
+let score = 0, startTime = 0, timerIntv = null;
+
+/* ======== 3. 工具 ======== */
+const shuffle = a => { for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } };
+const id = () => Date.now().toString(36) + Math.random().toString(36).slice(2);
+
+/* ======== 4. 开始按钮 ======== */
+document.getElementById("startBtn").onclick = () => {
+  const name = document.getElementById("nameInp").value.trim() || "同学";
+  document.getElementById("game").style.display = "block";
+  loadPaper(name);
+};
+
+/* ======== 5. 加载/生成卷子 ======== */
+function loadPaper(name) {
+  const paperRef = db().ref("rooms/" + roomName + "/papers/paper" + paperIndex);
+  paperRef.once("value", snap => {
+    if (snap.exists()) {
+      words = snap.val();
+      renderGame();
+    } else {
+      // 首次：自动生成100份卷子存库
+      generatePapers(() => {
+        words = snap.val(); // 现在一定有
+        renderGame();
+      });
+    }
+  });
+}
+
+function generatePapers(cb) {
+  const ref = db().ref("rooms/" + roomName + "/papers");
+  const all = [...allWords];
+  shuffle(all);
+  const papers = {};
+  for (let i = 0; i < 100; i++) {
+    const start = (i * partSize) % all.length;
+    const slice = all.slice(start, start + partSize);
+    if (slice.length < partSize) slice.push(...all.slice(0, partSize - slice.length));
+    papers["paper" + i] = slice;
+  }
+  ref.set(papers).then(cb);
+}
+
+/* ======== 6. 渲染 & 拖拽 ======== */
+function renderGame() {
+  score = 0;
+  document.getElementById("score").textContent = 0;
+  document.getElementById("total").textContent = words.length;
+  startTime = Date.now();
+  if (timerIntv) clearInterval(timerIntv);
+  timerIntv = setInterval(() => {
+    const t = Math.floor((Date.now() - startTime) / 1000);
+    document.getElementById("timer").textContent = t;
+  }, 1000);
+
+  const enList = document.getElementById("enList");
+  const cnList = document.getElementById("cnList");
+  enList.innerHTML = cnList.innerHTML = "";
+
+  // 英文（顺序）
+  words.forEach((w, i) => {
+    const div = document.createElement("div");
+    div.className = "word";
+    div.textContent = w[0];
+    div.dataset.ans = w[1];
+    div.dataset.idx = i;
+    enList.appendChild(div);
+  });
+
+  // 中文（乱序）
+  const shuf = [...words];
+  shuffle(shuf);
+  shuf.forEach((w, i) => {
+    const div = document.createElement("div");
+    div.className = "word";
+    div.textContent = w[1];
+    div.draggable = true;
+    div.dataset.ans = w[0];
+    div.dataset.idx = i;
+    div.ondragstart = e => {
+      e.dataTransfer.setData("cn", w[1]);
+      e.dataTransfer.setData("cnNode", div);
+      div.classList.add("dragging");
+    };
+    div.ondragend = () => div.classList.remove("dragging");
+    cnList.appendChild(div);
+  });
+
+  // 英文区域拖放
+  enList.querySelectorAll(".word").forEach(en => {
+    en.ondragover = e => e.preventDefault();
+    en.ondrop = e => {
+      e.preventDefault();
+      if (en.classList.contains("done")) return;
+      const cnText = e.dataTransfer.getData("cn");
+      const cnNode = document.querySelector(".dragging");
+      if (!cnNode) return;
+      const ok = en.dataset.ans === cnText;
+      if (ok) {
+        score++;
+        document.getElementById("score").textContent = score;
+        en.classList.add("done");
+        cnNode.classList.add("done");
+        updateProgress();
+        if (score === words.length) finishGame();
+      } else {
+        [en, cnNode].forEach(n => n.classList.add("wrong"));
+        setTimeout(() => [en, cnNode].forEach(n => n.classList.remove("wrong")), 600);
+      }
+    };
+  });
+}
+
+/* ======== 7. 进度条 ======== */
+function updateProgress() {
+  const p = (score / words.length) * 100;
+  document.querySelector("#progress span").style.width = p + "%";
+}
+
+/* ======== 8. 完成提交成绩 ======== */
+function finishGame() {
+  clearInterval(timerIntv);
+  const time = Math.floor((Date.now() - startTime) / 1000);
+  const name = document.getElementById("nameInp").value.trim() || "同学";
+  db().ref("rooms/" + roomName + "/scores/" + id()).set({
+    name: name,
+    score: score,
+    time: time,
+    part: currentPart + 1,
+    timestamp: firebase.database.ServerValue.TIMESTAMP
+  });
+  setTimeout(() => {
+    alert(`✅ 完成！得分 ${score}/${words.length}，用时 ${time} 秒`);
+    // 可选：自动再发一份新卷子
+    paperIndex = (paperIndex + 1) % 100;
+    loadPaper(name);
+  }, 500);
+}
+</script>
+</body>
+</html>
